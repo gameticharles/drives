@@ -2623,6 +2623,44 @@ Panel {
                 font.bold: true
               }
 
+              // The last change, and the way back from it: a click that kept
+              // a folder whole drops the subfolders chosen inside it, and
+              // only Undo brings that choice back (cloud-sync.py select --undo).
+              Rectangle {
+                visible: drives.cloudUndo.available
+                width: parent.width
+                radius: Style.space(6)
+                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+                border.width: 1
+                border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
+                implicitHeight: undoLayout.implicitHeight + Style.space(12)
+
+                RowLayout {
+                  id: undoLayout
+                  anchors.fill: parent
+                  anchors.margins: Style.space(6)
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: "Last change: " + drives.cloudUndo.text
+                      + (drives.cloudUndo.ts > 0 ? " · " + Model.relativeTime(drives.cloudUndo.ts, Date.now()) : "")
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WordWrap
+                  }
+
+                  ActionChip {
+                    label: "Undo"
+                    iconText: Model.GLYPH_UNDO
+                    tooltipText: "Put back the folder selection this change replaced"
+                    onClicked: drives.undoCloudSelection(drives.selectedCloudRemote)
+                  }
+                }
+              }
+
               // Inside a folder: the path back up (the first crumb is the
               // drive's top), and the folder kept as a whole.
               Flow {

@@ -52,6 +52,7 @@ var GLYPH_SPEEDOMETER = codepoint(0xF04C5) // md-speedometer
 var GLYPH_SHIELD = codepoint(0xF0498)     // md-shield
 var GLYPH_SERVER = codepoint(0xF048B)      // md-server
 var GLYPH_CLOUD = codepoint(0xF015F)       // md-cloud
+var GLYPH_UNDO = codepoint(0xF054C)        // md-undo
 var GLYPH_CLOUD_SYNC = codepoint(0xF063F)     // md-cloud_sync
 var GLYPH_CLOUD_CHECK = codepoint(0xF0160)    // md-cloud_check
 var GLYPH_CLOUD_ALERT = codepoint(0xF015E)    // md-cloud_alert
@@ -2998,6 +2999,13 @@ function parseCloudFolders(raw) {
     fallback.lastError = "Failed to parse cloud folder list"
     return fallback
   }
+}
+
+// The folder list's undo field, made safe for the panel: { available, text, ts }.
+function cloudUndoOffer(undo) {
+  if (!undo || typeof undo !== "object" || undo.available !== true)
+    return { available: false, text: "", ts: 0 }
+  return { available: true, text: String(undo.text || "Last change"), ts: Number(undo.ts || 0) }
 }
 
 function parseCloudRemotes(raw) {

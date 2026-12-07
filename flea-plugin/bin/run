@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# Storage Drives for Flea: a rail section listing the cloud folders Storage Drives keeps on
+# disk, with each one's sync state, and two file-menu actions, Sync Now and Sync Status.
+# It speaks Flea's plugin protocol (JSON lines on stdin/stdout, see Flea's PLUGINS.md) and
+# reads everything through Storage Drives' own engine, cloud-sync.py, so the rail, the menu
+# and the panel always agree. The per-file badges are not drawn here: Flea draws those
+# itself from the user.sync.status attribute the engine writes.
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+PROTOCOL = 1
+# Flea gives a request 30 seconds; starting the sync service takes well under a second.
+SYNC_TIMEOUT = 25
+
+
+def config_home() -> Path:
+  base = os.environ.get("XDG_CONFIG_HOME", "")
+  return Path(base) if base.startswith("/") else Path.home() / ".config"
+
+
+# The engine this plugin drives: the Omarchy Storage Drives plugin's copy first, then the one
+# TerraceOS embeds. Both keep the same state, so either answers for the same drives.
+ENGINE_CANDIDATES = (
+  "omarchy/plugins/storage-drives/cloud-sync.py",
+  "omarchy/plugins/terrace/services/storage/cloud-sync.py",
+)
+
+
+def find_engine() -> Path | None:
+  override = os.environ.get("STORAGE_DRIVES_ENGINE", "")
+  if override and Path(override).is_file():
+    return Path(override)
+  for relative in ENGINE_CANDIDATES:
+    candidate = config_home() / relative
+    if candidate.is_file():
+      return candidate
+  return None
+
+
+_engine = None
+
+
+def engine():
+  global _engine
+  if _engine is None:
+    path = find_engine()
+    if path is None:
+      raise RuntimeError("Storage Drives is not installed. Install it from the Omarchy plugin market.")
+    spec = importlib.util.spec_from_file_location("storage_drives_engine", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.ENGINE_PATH = path
+    _engine = module
+  return _engine
+
+
+def expand(path: str) -> Path:
+  return Path(os.path.expanduser(path or "")).resolve()
+
+
+def drive_label(account: dict) -> str:
+  """The name the rail shows: a display name the user chose, else the folder's own name."""
+  shown = str(account.get("displayName") or "").strip()
+  if shown and shown != str(account.get("remoteName") or ""):
+    return shown
+  return expand(account.get("folderPath", "")).name or str(account.get("remoteName") or "Cloud")
+
+
+def when(ts: int) -> str:
+  if not ts:
+    return "never"
+  then = time.localtime(ts)
+  now = time.localtime()
+  clock = time.strftime("%H:%M", then)
+  if then.tm_year == now.tm_year and then.tm_yday == now.tm_yday:
+    return f"today at {clock}"
+  return time.strftime("%d %b at %H:%M", then).lstrip("0")
+
+
+def drive_state(account: dict) -> tuple[str, bool]:
+  """A short suffix for the rail label and whether the drive is healthy (the rail's on/off).
+  One word: the rail is about 22 characters wide, and the dot beside the row already says on/off."""
+  e = engine()
+  if e.sync_paused():
+    return "paused", False
+  state = e.load_state(e.remote_paths(e.normalize_remote(account.get("remoteName", ""))))
+  if state.get("syncing") is True:
+    return "syncing", True
+  result = str(state.get("lastResult") or "")
+  if result and result != "ok":
+    return "failed", False
+  if not state.get("finishedTs"):
+    return "new", False
+  return "", True
+
+
+def section() -> dict:
+  rows = []
+  for account in engine().configured_accounts():
+    remote = str(account.get("remoteName") or "")
+    folder = expand(account.get("folderPath", ""))
+    if not remote or not folder.is_dir():
+      continue
+    suffix, healthy = drive_state(account)
+    label = drive_label(account) + (f" · {suffix}" if suffix else "")
+    rows.append({"id": remote, "label": label, "glyph": "cloud",
+                 "state": "on" if healthy else "off", "opens": str(folder)})
+  return {"op": "section", "rows": rows}
+
+
+def account_for(path: Path) -> dict | None:
+  for account in engine().configured_accounts():
+    folder = expand(account.get("folderPath", ""))
+    if path == folder or folder in path.parents:
+      return account
+  return None
+
+
+def target_of(message: dict) -> Path | None:
+  paths = message.get("paths") or []
+  where = paths[0] if paths else message.get("folder", "")
+  return expand(where) if where else None
+
+
+NOT_MANAGED = "This is not inside a cloud folder Storage Drives keeps. Open one of the folders under Cloud Drives."
+
+
+def sync_now(message: dict) -> dict:
+  target = target_of(message)
+  account = account_for(target) if target else None
+  if account is None:
+    return {"op": "error", "message": NOT_MANAGED}
+  e = engine()
+  remote = str(account.get("remoteName"))
+  command = ["python3", str(e.ENGINE_PATH), "sync", "--remote", remote,
+             "--folder", str(expand(account.get("folderPath", ""))),
+             "--mount", str(expand(account.get("browseMountPath", "") or "~/Cloud-Browse"))]
+  try:
+    done = subprocess.run(command, capture_output=True, text=True, timeout=SYNC_TIMEOUT)
+  except subprocess.TimeoutExpired:
+    return {"op": "error", "message": f"Starting the sync for {drive_label(account)} took too long. Try again."}
+  if done.returncode != 0:
+    reason = ""
+    try:
+      reply = json.loads(done.stdout.strip().splitlines()[-1])
+      reason = str(reply.get("lastError") or reply.get("error") or "")
+    except (ValueError, IndexError, AttributeError):
+      pass
+    reason = reason or (done.stderr.strip().splitlines() or ["The sync could not start."])[-1]
+    return {"op": "error", "message": reason[:500]}
+  return {"op": "done", "message": f"Syncing {drive_label(account)}. Its row under Cloud Drives shows when it finishes."}
+
+
+DESCRIBE = {
+  "synced": "synced and kept on this device",
+  "partial": "partly kept on this device; some of its folders stay online only",
+  "excluded": "online only, not kept on this device",
+  "syncing": "syncing now",
+  "conflict": "has a conflict copy; keep the version you want and delete the other",
+}
+
+
+def sync_status(message: dict) -> dict:
+  target = target_of(message)
+  if target is None:
+    return {"op": "error", "message": NOT_MANAGED}
+  info = engine().query_path(str(target))
+  if not info.get("managed"):
+    return {"op": "error", "message": NOT_MANAGED}
+  account = account_for(target) or {}
+  name = target.name or str(target)
+  text = f"{name}: {DESCRIBE.get(info.get('status'), info.get('status', 'unknown'))}."
+  if engine().sync_paused():
+    text += " Cloud sync is paused."
+  elif info.get("syncing"):
+    text += f" {drive_label(account)} is syncing now."
+  else:
+    text += f" {drive_label(account)} last synced {when(int(info.get('lastSyncTs') or 0))}."
+  return {"op": "done", "message": text}
+
+
+def answer(message: dict) -> dict:
+  op = message.get("op")
+  if op == "hello":
+    return {"op": "ready", "protocolVersion": PROTOCOL}
+  if op == "settings":
+    return {"op": "done"}
+  if op == "section":
+    return section()
+  if op == "run":
+    action = message.get("action")
+    if action == "sync-now":
+      return sync_now(message)
+    if action == "status":
+      return sync_status(message)
+    return {"op": "error", "message": f"Unknown action {action!r}."}
+  return {"op": "error", "message": f"Storage Drives does not answer {op!r}."}
+
+
+def main() -> int:
+  for line in sys.stdin:
+    try:
+      message = json.loads(line)
+    except ValueError:
+      continue
+    if message.get("op") == "cancel":
+      break
+    try:
+      reply = answer(message)
+    except Exception as error:  # an engine failure is an answer, never a crash Flea marks failed
+      if message.get("op") == "section":
+        reply = {"op": "section", "rows": []}
+      else:
+        reply = {"op": "error", "message": str(error)[:500] or "Storage Drives could not answer."}
+    print(json.dumps(reply), flush=True)
+  return 0
+
+
+if __name__ == "__main__":
+  sys.exit(main())

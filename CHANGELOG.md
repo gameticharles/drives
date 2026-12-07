@@ -5,6 +5,73 @@ All notable changes to Storage Drives. Newest first. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 2.7.0 are
 described in their commit messages.
 
+## [2.9.0] - 2026-11-19
+
+### Added
+
+- **A Flea plugin** (`flea-plugin/`). In the Flea file manager it adds a
+  **Cloud Drives** section to the sidebar, one row per account that opens
+  its sync folder and says when it is syncing, paused, failed or not synced
+  yet. It also adds two file-menu actions: **Sync Cloud Drive Now**, which
+  starts the same sync as the panel's button, and **Cloud Sync Status**,
+  which says whether a file or folder is kept on this device, partly kept,
+  online only or in conflict, and when its drive last synced. The badges on
+  each file are drawn by Flea itself from the `user.sync.status` attribute,
+  in a Flea build that has them.
+- Storage Drives installs the plugin into Flea about 15 seconds after the
+  shell starts, enables it the first time, and updates it when Storage
+  Drives updates (never to an older copy, such as the one TerraceOS
+  carries), keeping it off if you turned it off. Nothing happens
+  without Flea or without a cloud account, and a plugin you removed from
+  Flea is not installed again. `cloud-sync.py flea-plugin --install`,
+  `--remove` and `--status` do the same by hand.
+
+## [2.8.2] - 2026-11-18
+
+### Added
+
+- **Undo** for the cloud folder selection. Clicking a partly kept folder
+  keeps it whole and drops the subfolders chosen inside it, and clicking it
+  again leaves the whole folder out, so there was no way back to those
+  subfolders. Each change now keeps the selection it replaced (the last 20,
+  in `selection-history.json`). The Cloud tab shows the last change above the
+  folder list, with an **Undo** button that puts it back, one step at a time
+  (`cloud-sync.py select --undo`).
+- A selection log. Every change to an account's selection is one JSON line
+  in `~/.local/state/omarchy-storage-drives/cloud/<account>/selection.log`:
+  the time, the action, a sentence for the change ("Kept Work; stopped
+  keeping Work/2026"), and the selection before and after. It keeps the
+  last 500 to 1,000 changes.
+
+### Fixed
+
+- A second quick click on a folder, made before the folder list had
+  refreshed, decided from the old list. On a partly kept folder it said
+  "Keeping … on disk" again although the click leaves the folder out. It now
+  decides from the change already queued.
+- Two selection changes at once (two panels, or Terrace and the plugin) could
+  read the same selection, so the second write lost the first change. A
+  change now holds a lock while it reads and saves.
+
+## [2.8.1] - 2026-11-18
+
+### Fixed
+
+- Every sync failed with "Bisync critical error: filters file has changed
+  (must run --resync)" after the filters file changed. bisync keeps a hash of
+  `filters.txt` and refuses to run when it changes, and the automatic resync
+  never started because rclone writes "must run --resync" in lower case for
+  this error. A run now checks the stored hash first and makes itself a resync
+  when the filters differ (a new folder selection does that too), and the
+  lower-case wording also counts. The resync merges both sides and deletes
+  nothing, so a file deleted while syncs were failing may come back.
+- Terrace's built-in copy of the engine wrote a different header comment
+  into the same `filters.txt`, so switching between Terrace and Omarchy's
+  shell changed the file each time. Both now write the same header
+  (`FILTERS_HEADER`).
+- A resync's progress said "First sync: copying to …" even on an account
+  that had synced before. It now says "Full sync: copying to …".
+
 ## [2.8.0] - 2026-11-18
 
 ### Added

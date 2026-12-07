@@ -141,6 +141,9 @@ Item {
   property bool cloudFoldersLoading: false
   property string cloudFoldersError: ""
   property var pendingCloudFolders: ({})
+  // What "Undo" would undo for the shown account: { available, text, ts }
+  // from cloud-sync.py's folder list (selection-history.json).
+  property var cloudUndo: ({ available: false, text: "", ts: 0 })
   property string cloudActionStatus: ""
 
   readonly property bool cloudBusy: cloudControlProcess.running
@@ -1180,7 +1183,12 @@ Item {
   function toggleCloudFolder(remoteName, folder) {
     if (!folder || !remoteName) return
     var key = cloudFolderKey(folder)
-    var covered = folder.covered !== undefined ? folder.covered === true : cloudFolderState(folder) === "on"
+    // A click not yet listed back decides from the change it queued, not
+    // from the list it was made on: a second quick click on a partly kept
+    // folder leaves it out, as cloud-sync.py will.
+    var pending = pendingCloudFolders[key]
+    var covered = pending !== undefined ? pending === "on"
+      : folder.covered !== undefined ? folder.covered === true : cloudFolderState(folder) === "on"
     var next = covered ? "off" : "on"
     var copy = {}
     for (var k in pendingCloudFolders) copy[k] = pendingCloudFolders[k]
@@ -1189,6 +1197,20 @@ Item {
 
     noteCloud(next === "on" ? "Keeping " + key + " on disk…" : "Leaving " + key + " out of the sync…")
     runCloudControl(["python3", cloudHelperPath, "select", "--remote", remoteName, "--toggle=" + key], function() {
+      refreshCloudFolders(remoteName)
+      if (cloudSubPath) refreshCloudSubfolders(remoteName)
+      refreshCloudStatus(remoteName)
+    })
+  }
+
+  // Puts back the selection the last change replaced (cloud-sync.py
+  // select --undo), one step at a time.
+  function undoCloudSelection(remoteName) {
+    if (!remoteName || !cloudUndo.available) return
+    noteCloud("Undoing: " + cloudUndo.text + "…")
+    cloudUndo = { available: false, text: "", ts: 0 }
+    runCloudControl(["python3", cloudHelperPath, "select", "--remote", remoteName, "--undo"], function() {
+      pendingCloudFolders = ({})
       refreshCloudFolders(remoteName)
       if (cloudSubPath) refreshCloudSubfolders(remoteName)
       refreshCloudStatus(remoteName)
@@ -2908,6 +2930,15 @@ Item {
     onTriggered: root.refresh()
   }
 
+  // Flea's plugin for the cloud folders (flea-plugin/): installed or updated once per shell
+  // start, after it has settled. A no-op without Flea, without cloud drives, at the same
+  // version, or once the user removed it from Flea (cloud-sync.py flea-plugin).
+  Timer {
+    interval: 15000
+    running: true
+    onTriggered: Quickshell.execDetached(["python3", root.cloudHelperPath, "flea-plugin", "--install"])
+  }
+
   Process {
     id: cloudStoreWriter
   }
@@ -3011,6 +3042,7 @@ Item {
         root.cloudRootFileCount = parsed.rootFileCount
         root.cloudRootFileBytes = parsed.rootFileBytes
         root.cloudStaleLoose = Number(parsed.staleLooseFiles || 0)
+        root.cloudUndo = Model.cloudUndoOffer(parsed.undo)
         root.cloudFoldersError = ""
         if (!root.cloudBusy) { root.pendingCloudFolders = ({}); root.pendingCloudRootFiles = -1 }
       } else {
@@ -3034,6 +3066,7 @@ Item {
           root.cloudSubfolders = parsed.folders
           root.cloudSubState = String(parsed.state || "")
           root.cloudSubCovered = parsed.covered === true
+          root.cloudUndo = Model.cloudUndoOffer(parsed.undo)
           root.cloudSubError = ""
         } else {
           root.cloudSubError = parsed.lastError || "Could not list this folder"

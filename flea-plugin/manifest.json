@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "gameticharles.storage-drives",
+  "name": "Storage Drives",
+  "version": "2.9.0",
+  "author": "Charles Gameti",
+  "license": "MIT",
+  "description": "Your Omarchy Storage Drives cloud folders in the rail with their sync state, plus Sync Now and Sync Status in the file menu.",
+  "kinds": ["menu-action", "rail-section"],
+  "entryPoints": {"run": "bin/run"},
+  "menuActions": [
+    {
+      "id": "sync-now",
+      "label": "Sync Cloud Drive Now",
+      "glyph": "cloud-upload",
+      "menus": ["file", "background"],
+      "when": {"minItems": 0, "maxItems": 512, "folders": true}
+    },
+    {
+      "id": "status",
+      "label": "Cloud Sync Status",
+      "glyph": "info",
+      "menus": ["file"],
+      "when": {"minItems": 1, "maxItems": 1, "folders": true}
+    }
+  ],
+  "railSection": {"title": "Cloud Drives", "refreshSec": 15},
+  "access": ["selection", "folder", "exec:python3", "exec:systemctl"]
+}

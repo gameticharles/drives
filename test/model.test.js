@@ -2776,5 +2776,12 @@ test("networkOverview and cloudTabOverview head their own tabs", () => {
   assert.strictEqual(api.cloudTabOverview([], {}, {}, true), "Sync paused")
 })
 
+test("cloudUndoOffer passes a real offer and refuses anything else", () => {
+  assert.deepStrictEqual(api.cloudUndoOffer({ available: true, text: "Kept Work", ts: 5 }), { available: true, text: "Kept Work", ts: 5 })
+  assert.deepStrictEqual(api.cloudUndoOffer({ available: true }), { available: true, text: "Last change", ts: 0 })
+  for (const bad of [undefined, null, "x", { available: "yes", text: "t" }, { text: "t" }])
+    assert.deepStrictEqual(api.cloudUndoOffer(bad), { available: false, text: "", ts: 0 })
+})
+
 console.log(failures === 0 ? "\nAll tests passed." : `\n${failures} test(s) failed.`)
 process.exit(failures === 0 ? 0 : 1)

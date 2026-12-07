@@ -107,9 +107,9 @@ def t_conflict_and_resync():
   eq(p.counts, {"up": 0, "down": 1})
   r = cs.SyncProgress(resync=True)
   assert r.line("Copying Path2 files to Path1")
-  eq(r.text({}), "First sync: copying to the cloud")
+  eq(r.text({}), "Full sync: copying to the cloud")
   assert r.line(f"- {E}[36mPath1{E}[0m    {E}[35mResync is copying files to{E}[0m         - {E}[36mPath2{E}[0m")
-  eq(r.text({}), "First sync: copying to this computer")
+  eq(r.text({}), "Full sync: copying to this computer")
   assert not r.line("Transferred: 0 B / 0 B, -, 0 B/s, ETA -")
 
 
@@ -137,6 +137,9 @@ def t_resync_only_when_needed():
   assert cs.needs_resync("ERROR : \x1b[31mBisync aborted. Must run --resync to recover.\x1b[0m")
   assert cs.needs_resync("Bisync critical error: cannot find prior Path1 or Path2 listings, likely due to critical error on prior run")
   assert not cs.needs_resync("")
+  # The filters check says it in lower case.
+  assert cs.needs_resync("ERROR : \x1b[31mBisync critical error: filters file has changed (must run --resync): /x/filters.txt\x1b[0m")
+  assert cs.needs_resync("Bisync critical error: filters file md5 hash not found (must run --resync): /x/filters.txt")
 
 
 def t_rate_limit_reason():

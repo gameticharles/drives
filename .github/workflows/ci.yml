@@ -52,3 +52,8 @@ jobs:
 
       - name: Run pause tests
         run: python3 test/pause_test.py
+
+      - name: Run selection history tests
+        run: python3 test/history_test.py
+      - name: Run Flea plugin tests
+        run: python3 test/flea_plugin_test.py
