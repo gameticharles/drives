@@ -2967,9 +2967,6 @@ function cloudAuthCommand(remoteName, providerType, clientId, clientSecret) {
     }
     return cmd
   }
-  if (p === "onedrive") {
-    return "rclone config create " + quoted + " onedrive config_is_local=true"
-  }
   if (p === "dropbox") {
     return "rclone config create " + quoted + " dropbox config_is_local=true"
   }
@@ -3084,8 +3081,12 @@ function cloudSummary(status) {
   if (!status) return ""
   var count = Number(status.selectedCount || 0)
   var parts = []
-  parts.push(count === 0 ? "No folders" : (count === 1 ? "1 folder" : count + " folders"))
-  if (status.rootFiles) parts.push("root files")
+  if (status.entireDrive) {
+    parts.push("Entire drive")
+  } else {
+    parts.push(count === 0 ? "No folders" : (count === 1 ? "1 folder" : count + " folders"))
+    if (status.rootFiles) parts.push("root files")
+  }
   parts.push((status.localBytesApprox ? "≈ " : "") + formatCloudBytes(status.localBytes) + " on disk")
   return parts.join(" · ")
 }

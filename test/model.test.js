@@ -2279,7 +2279,6 @@ test("cloudProviderOptions returns list of providers with glyph and label", () =
 
 test("cloudAuthCommand formats rclone setup commands correctly", () => {
   assert(api.cloudAuthCommand("gdrive-work", "drive").includes("rclone config create 'gdrive-work' drive scope=drive config_is_local=true"))
-  assert(api.cloudAuthCommand("personal", "onedrive").includes("rclone config create 'personal' onedrive config_is_local=true"))
   assert(api.cloudAuthCommand("box", "dropbox").includes("rclone config create 'box' dropbox config_is_local=true"))
   assert(api.cloudAuthCommand("megadrive", "mega").includes("rclone config create 'megadrive' mega"))
   assert.strictEqual(api.cloudAuthCommand("", "drive"), "rclone config")

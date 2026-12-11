@@ -1097,7 +1097,7 @@ Item {
   function refreshCloudStatus(remoteName, first) {
     if (!remoteName) return
     if (cloudStatusProcess.running) {
-      if (cloudStatusProcess.targetRemote === remoteName) return
+      if (cloudStatusProcess.targetRemote === remoteName && first !== true) return
       // A request already waiting keeps its place. Moving it to the back on
       // every refresh starved the accounts at the end: the 3.5 s poll
       // re-queued them all faster than ~2 s checks could drain, so the last
@@ -1214,6 +1214,18 @@ Item {
       refreshCloudFolders(remoteName)
       if (cloudSubPath) refreshCloudSubfolders(remoteName)
       refreshCloudStatus(remoteName)
+    })
+  }
+
+  function setCloudSelection(remoteName, mode) {
+    if (!remoteName || cloudBusy) return
+    noteCloud("Updating selection…")
+    runCloudControl(["python3", cloudHelperPath, "select", "--remote", remoteName, "--bulk", mode], function() {
+      refreshCloudStatus(remoteName)
+      if (remoteName !== selectedCloudRemote) return
+      pendingCloudFolders = ({})
+      pendingCloudRootFiles = -1
+      refreshCloudFolders(remoteName)
     })
   }
 
@@ -1396,11 +1408,13 @@ Item {
   }
 
   function authenticateCloudRemote(remoteName, providerType) {
-    var cmd = Model.cloudAuthCommand(remoteName, providerType)
     if (providerType === "onedrive") {
-      cmd = cmd + " || true; python3 " + quote(cloudHelperPath) + " status --remote " + quote(remoteName)
+      var login = "python3 " + quote(cloudHelperPath) + " onedrive-login --remote " + quote(remoteName)
+        + " --folder " + quote(cloudFolderPathOf(remoteName))
+      launchRcloneTerminal(login + "; result=$?; omarchy-shell storage-drives refresh; (exit $result)")
+      return
     }
-    launchRcloneTerminal(cmd)
+    launchRcloneTerminal(Model.cloudAuthCommand(remoteName, providerType))
   }
 
   function hasUnauthenticatedCloudAccount() {
@@ -3034,6 +3048,11 @@ Item {
     onExited: function(exitCode) {
       root.cloudFoldersLoading = false
       var parsed = Model.parseCloudFolders(String(cloudFoldersStdout.text || ""))
+      if (targetRemote !== root.selectedCloudRemote) {
+        root._cloudFoldersAgain = false
+        root.refreshCloudFolders(root.selectedCloudRemote)
+        return
+      }
       if (parsed.ok) {
         root.cloudFolders = parsed.folders
         root.cloudStaleBytes = parsed.staleBytes
