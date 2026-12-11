@@ -2967,9 +2967,6 @@ function cloudAuthCommand(remoteName, providerType, clientId, clientSecret) {
     }
     return cmd
   }
-  if (p === "onedrive") {
-    return "rclone config create " + quoted + " onedrive config_is_local=true"
-  }
   if (p === "dropbox") {
     return "rclone config create " + quoted + " dropbox config_is_local=true"
   }

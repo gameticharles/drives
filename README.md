@@ -20,6 +20,16 @@ USB sticks, SD cards, phones, external HDDs/SSDs, internal system storage, and m
 - **System Storage Visibility Toggle**: Click the disk icon in the header (or press `s`) to toggle display of internal NVMe storage, Btrfs subvolumes, and root partitions alongside external drives.
 - **Sleep / Suspend Auto-Unmount Hook**: Safely unmounts removable drives before system suspend to eliminate NTFS dirty bit corruption and ext4 journal desynchronization.
 
+### Choosing what to sync
+
+Open **Cloud**, select an account and go to **Folders to keep on disk** at the top level.
+
+- **Select all** keeps the folders currently in the cloud, including their subfolders. It replaces individual exceptions and preserves the loose files setting.
+- **Deselect all** stops syncing files and folders. Existing local copies stay on disk.
+- **Sync entire drive** includes loose files and future folders. Personal Vault stays excluded. Choose **Select all** to return to individual selection or **Undo** to restore the previous selection.
+
+OneDrive asks which Microsoft account to use. When you re-authenticate, an active browse mount reconnects and the panel refreshes the account and quota. If the new drive differs from the one paired with a populated sync folder or an existing baseline, sync stops. Sign back in to the original account or add the other drive under its own name with separate folders.
+
 ## Core Capabilities
 
 - **Mount, open, and eject** any removable volume without a password, because

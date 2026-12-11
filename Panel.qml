@@ -625,7 +625,15 @@ Panel {
     function show() { root.open() }
     function hide() { root.close() }
     function toggle() { root.toggle() }
-    function refresh(): string { drives.refresh(); return "ok" }
+    function refresh(): string {
+      drives.refresh()
+      drives.refreshCloud()
+      if (drives.selectedCloudRemote) {
+        drives.refreshCloudStatus(drives.selectedCloudRemote, true)
+        drives.refreshCloudFolders(drives.selectedCloudRemote)
+      }
+      return "ok"
+    }
     function list(): string { return JSON.stringify(drives.devices) }
 
     function eject(path: string): string {

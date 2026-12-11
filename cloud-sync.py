@@ -1019,7 +1019,7 @@ def ensure_onedrive_drive_id(rclone: str, remote: str) -> bool:
       return False
 
     drive_id = cparser[remote].get("drive_id", "")
-    if drive_id and not drive_id.startswith("b!"):
+    if drive_id and (not drive_id.startswith("b!") or cparser[remote].get("drive_type") == "business"):
       return True
 
     token_str = cparser[remote].get("token", "")
@@ -1141,6 +1141,15 @@ def load_cache(paths: dict[str, Any]) -> dict[str, Any]:
 def save_cache(paths: dict[str, Any], cache: dict[str, Any]) -> None:
   if cache != load_cache(paths):
     write_json(paths["cache_path"], cache)
+
+
+def bind_drive_cache(cache: dict[str, Any], drive_id: str) -> None:
+  # A status request started before sign-in may finish after it. Never reuse
+  # its account details for a different drive under the same remote name.
+  if cache.get("driveId") != drive_id:
+    cache.pop("identity", None)
+    cache.pop("about", None)
+    cache["driveId"] = drive_id
 
 
 def storage_usage(rclone: str, remote: str, cache: dict[str, Any] | None = None) -> tuple[int, int, bool, str]:
@@ -1468,6 +1477,13 @@ def mount_browse(remote: str, mount_path: Path) -> None:
     "--log-file", str(paths["mount_log_path"]),
     "--log-level", "NOTICE",
   ]
+  if rtype == "onedrive":
+    drive_id = (remote_conf_section(rclone, remote) or {}).get("drive_id")
+    if drive_id:
+      # Two accounts can have a file at the same path under the same alias.
+      key = hashlib.sha256(drive_id.encode()).hexdigest()
+      cache_dir = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+      command += ["--cache-dir", str(cache_dir / "omarchy-storage-drives" / key)]
   if rtype == "drive":
     command.append("--drive-acknowledge-abuse")
   try:
@@ -2135,6 +2151,10 @@ def do_run_once(remote_value: str, folder_value: str, resync: bool, reason_overr
     return 1
 
   rtype = remotes.get(remote, "")
+  expected = load_state(paths).get("syncDriveId")
+  if expected and (remote_conf_section(rclone, remote) or {}).get("drive_id") != expected:
+    patch_state(paths, syncing=False, lastResult="error", lastError=DRIVE_CHANGED)
+    return 1
   sync_filters_file(paths, selection)
   # Start the first baseline and changed selections with an explicit resync.
   if not resync and (load_state(paths).get("baseline") is not True or filters_need_resync(paths)):
@@ -2458,6 +2478,8 @@ def status_payload(remote_value: str, folder_value: str, mount_value: str) -> di
     payload["warning"] = f"{len(conflicts)} conflicted files found"
 
   cache = load_cache(paths)
+  if payload["remoteType"] == "onedrive":
+    bind_drive_cache(cache, (section or {}).get("drive_id", ""))
   cached = cache.get("localBytes") if isinstance(cache.get("localBytes"), dict) else None
   cache_ts = clamp_int(cached.get("ts")) if cached else 0
   sync_finished = int(state.get("finishedTs") or 0)
@@ -3214,6 +3236,58 @@ def units_from_args(args: argparse.Namespace) -> None:
   )
 
 
+DRIVE_CHANGED = ("This sync folder belongs to a different OneDrive. Sign back in to the original "
+                 "account or add the new account with a separate name and folder.")
+
+
+def onedrive_login(remote: str, folder: Path) -> int:
+  rclone = rclone_bin()
+  if not rclone:
+    raise RuntimeError("rclone is not installed")
+  paths = remote_paths(remote)
+  state = load_state(paths)
+  old = remote_conf_section(rclone, remote) or {}
+  if old and old.get("type") != "onedrive":
+    raise ValueError("This remote belongs to another provider")
+  # Bind an existing sync pair before rclone changes the sign-in. An empty
+  # account with no baseline can still correct a mistaken first sign-in.
+  expected = state.get("syncDriveId")
+  if not expected and (state.get("baseline") or (folder.exists() and any(folder.iterdir()))):
+    expected = old.get("drive_id")
+    if not expected:
+      raise RuntimeError("Cannot verify the previous OneDrive. Choose a new, empty sync folder.")
+    patch_state(paths, syncDriveId=expected)
+
+  unit = paths["browse_service_name"]
+  mounted = service_active(unit)
+  if mounted:
+    code, _, err = run(["systemctl", "--user", "stop", unit], timeout=30)
+    if code:
+      raise RuntimeError(clean_text(err or "Could not stop browse mount"))
+  try:
+    code = subprocess.call([
+      rclone, "config", "create", remote, "onedrive", "config_is_local=true", "--no-output",
+      "--onedrive-auth-url=https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=select_account",
+    ])
+    if code:
+      return code
+    cache = load_cache(paths)
+    cache.pop("identity", None)
+    cache.pop("about", None)
+    save_cache(paths, cache)
+    if expected and (remote_conf_section(rclone, remote) or {}).get("drive_id") != expected:
+      patch_state(paths, lastResult="error", lastError=DRIVE_CHANGED)
+      raise RuntimeError(DRIVE_CHANGED)
+    if state.get("lastError") == DRIVE_CHANGED:
+      patch_state(paths, lastResult="idle", lastError="")
+    return 0
+  finally:
+    if mounted:
+      code, _, err = run(["systemctl", "--user", "start", unit], timeout=60)
+      if code:
+        print(clean_text(err or "Could not restore browse mount"), file=sys.stderr)
+
+
 def cmd_browse(args: argparse.Namespace) -> None:
   remote = normalize_remote(args.remote)
   mount_path = normalize_path(args.mount, "~/Cloud-Browse")
@@ -3568,6 +3642,10 @@ def parser() -> argparse.ArgumentParser:
   commands.add_parser("rclone-check")
   commands.add_parser("remotes")
 
+  login = commands.add_parser("onedrive-login")
+  login.add_argument("--remote", required=True)
+  login.add_argument("--folder", required=True)
+
   status = commands.add_parser("status")
   status.add_argument("--remote", default="gdrive")
   status.add_argument("--folder", default="~/Cloud")
@@ -3683,13 +3761,22 @@ def main() -> int:
       cmd_flea_plugin(args)
     elif args.command == "sync":
       cmd_sync(args)
-    elif args.command == "run":
-      paths = remote_paths(args.remote)
-      state = load_state(paths)
-      forced = args.resync or state.get("forceResync") is True
-      if forced:
-        patch_state(paths, forceResync=False)
-      return do_run(args.remote, args.folder, forced)
+    elif args.command in ("run", "onedrive-login"):
+      remote = normalize_remote(args.remote)
+      paths = remote_paths(remote)
+      # A sign-in must never replace a remote while bisync is using it.
+      with os.fdopen(open_owned_file(paths["lock_path"]), "a") as lock:
+        try:
+          fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+          raise RuntimeError("A sync or sign-in is already running for this account")
+        if args.command == "onedrive-login":
+          return onedrive_login(remote, normalize_path(args.folder, "~/Cloud"))
+        state = load_state(paths)
+        forced = args.resync or state.get("forceResync") is True
+        if forced:
+          patch_state(paths, forceResync=False)
+        return do_run(remote, args.folder, forced)
     elif args.command == "watch":
       return cmd_watch(args)
     elif args.command == "client-id":
