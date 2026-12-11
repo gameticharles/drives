@@ -133,6 +133,7 @@ def t_reason():
 def t_resync_only_when_needed():
   aborted = ("ERROR : There were errors while building listings. Aborting as it is too dangerous to continue.\n"
              "ERROR : \x1b[33mBisync aborted. Error is retryable without --resync due to --resilient mode.\x1b[0m")
+  assert cs.needs_resync("Bisync critical error: filters file md5 hash not found (must run --resync)\n" + aborted)
   assert not cs.needs_resync(aborted), "a retryable abort must not resync"
   assert cs.needs_resync("ERROR : \x1b[31mBisync aborted. Must run --resync to recover.\x1b[0m")
   assert cs.needs_resync("Bisync critical error: cannot find prior Path1 or Path2 listings, likely due to critical error on prior run")

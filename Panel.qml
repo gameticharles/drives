@@ -2623,6 +2623,35 @@ Panel {
                 font.bold: true
               }
 
+              readonly property bool entireDrive: drives.selectedCloudStatus.entireDrive === true
+
+              Flow {
+                width: parent.width
+                spacing: Style.space(6)
+                visible: drives.cloudSubPath === ""
+                enabled: !drives.cloudBusy && drives.selectedCloudStatus.authenticated
+                opacity: enabled ? 1 : 0.5
+
+                ActionChip {
+                  label: "Select all"
+                  tooltipText: "Keep all current folders. Loose files keep their current setting."
+                  onClicked: drives.setCloudSelection(drives.selectedCloudRemote, "all")
+                }
+                ActionChip {
+                  label: "Deselect all"
+                  tooltipText: "Stop syncing every folder and loose file. Local copies stay on disk."
+                  onClicked: drives.setCloudSelection(drives.selectedCloudRemote, "none")
+                }
+                ActionChip {
+                  label: "Sync entire drive"
+                  active: foldersListCol.entireDrive
+                  enabled: !active
+                  iconText: active ? "✓" : ""
+                  tooltipText: "Include future folders and loose files. Personal Vault stays excluded."
+                  onClicked: drives.setCloudSelection(drives.selectedCloudRemote, "entire")
+                }
+              }
+
               // The last change, and the way back from it: a click that kept
               // a folder whole drops the subfolders chosen inside it, and
               // only Undo brings that choice back (cloud-sync.py select --undo).
@@ -2716,6 +2745,7 @@ Panel {
 
                 MouseArea {
                   id: selfMouse
+                  enabled: !foldersListCol.entireDrive
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
@@ -2806,6 +2836,7 @@ Panel {
 
                 MouseArea {
                   id: rootMouse
+                  enabled: !foldersListCol.entireDrive
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
@@ -2898,6 +2929,7 @@ Panel {
 
                   MouseArea {
                     id: fMouse
+                    enabled: !foldersListCol.entireDrive
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
@@ -3000,7 +3032,9 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 width: parent.width
-                text: drives.cloudSubPath !== ""
+                text: foldersListCol.entireDrive
+                  ? "Includes new folders and loose files. Personal Vault stays excluded. Choose Select all at the top level to edit individual folders."
+                  : drives.cloudSubPath !== ""
                   ? "A folder you untick here is left out; the rest keeps syncing."
                   : "Open a folder (󰅂) to keep only some of it, or leave parts out. Add more any time: the next sync brings them down and changes nothing else."
                 color: root.dim

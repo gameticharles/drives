@@ -11,6 +11,7 @@ import io
 import json
 import sys
 import tempfile
+from unittest.mock import patch
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -44,11 +45,11 @@ class Sandbox:
     cs.STATE_BASE = Path(self.tmp.name) / "cloud"
     self.paths = cs.remote_paths("gdrive")
 
-  def select(self, set=None, add=(), remove=(), toggle=(), root_files=None, undo=False):
+  def select(self, set=None, add=(), remove=(), toggle=(), root_files=None, undo=False, bulk=None):
     out = io.StringIO()
     with redirect_stdout(out):
       cs.cmd_select(argparse.Namespace(remote="gdrive", set=set, add=list(add), remove=list(remove),
-                                       toggle=list(toggle), root_files=root_files, undo=undo))
+                                       toggle=list(toggle), root_files=root_files, undo=undo, bulk=bulk))
     return json.loads(out.getvalue())
 
   def log(self):
@@ -142,6 +143,51 @@ def t_folder_list_offers_the_undo():
     box.close()
 
 
+def t_bulk_selection():
+  box = Sandbox()
+  try:
+    box.select(set=["Docs/Sub"])
+    with patch.object(cs, "rclone_bin", return_value="rclone"), \
+         patch.object(cs, "remote_folders", return_value=(["Docs", "Photos", "Personal Vault"], "")):
+      snapshot = box.select(bulk="all")
+      eq(snapshot["folders"], ["Docs", "Photos"])
+      assert not snapshot["rootFiles"]
+      assert not cs.watched_path(snapshot, "Future/file")
+      eq(box.select(undo=True)["folders"], ["Docs/Sub"])
+      entire = box.select(bulk="entire")
+      assert entire["rootFiles"] and entire["entireDrive"]
+      assert cs.watched_path(entire, "Future/file")
+      assert not cs.watched_path(entire, "Personal Vault/file")
+      eq(cs.path_state(entire, "Future"), "on")
+      future = Path(box.tmp.name) / "local" / "New"
+      future.mkdir(parents=True)
+      (future / "item").write_text("local")
+      eq(cs.local_stale(future.parent, entire)[0], [])
+      assert "+ /**" in box.paths["filters_path"].read_text()
+      cleared = box.select(bulk="none")
+      assert not any(cleared[k] for k in ("folders", "rootFiles", "entireDrive", "excludes"))
+      with patch.object(Path, "home", return_value=Path(box.tmp.name)), \
+           patch.object(cs, "sync_paused", return_value=False), \
+           patch.object(cs, "rclone_bin", side_effect=AssertionError("empty selection ran rclone")):
+        eq(cs.do_run("gdrive", str(future.parent), False), 0)
+      assert (future / "item").exists()
+      assert box.select(undo=True)["entireDrive"]
+      snapshot = box.select(bulk="all")
+      assert snapshot["rootFiles"] and not snapshot["entireDrive"]
+      eq(box.select(toggle=["Docs"])["folders"], ["Photos"])
+    with patch.object(cs, "rclone_bin", return_value="rclone"), \
+         patch.object(cs, "remote_folders", return_value=([], "Offline")):
+      try:
+        box.select(bulk="all")
+        raise AssertionError("Failed listing must preserve the selection")
+      except RuntimeError as error:
+        eq(str(error), "Offline")
+      eq(cs.load_selection(box.paths)["folders"], ["Photos"])
+  finally:
+    box.close()
+
+
+test("bulk selection, future folders, failure and undo", t_bulk_selection)
 test("undo brings back subfolders after their parent was kept whole", t_undo_brings_back_subfolders_after_the_parent_was_kept_whole)
 test("each change is one log line; no change is none", t_each_change_is_one_log_line_and_no_change_is_none)
 test("the history keeps the last steps and the log trims itself", t_history_keeps_only_the_last_steps_and_the_log_trims_itself)

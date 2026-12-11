@@ -1217,6 +1217,18 @@ Item {
     })
   }
 
+  function setCloudSelection(remoteName, mode) {
+    if (!remoteName || cloudBusy) return
+    noteCloud("Updating selection…")
+    runCloudControl(["python3", cloudHelperPath, "select", "--remote", remoteName, "--bulk", mode], function() {
+      refreshCloudStatus(remoteName)
+      if (remoteName !== selectedCloudRemote) return
+      pendingCloudFolders = ({})
+      pendingCloudRootFiles = -1
+      refreshCloudFolders(remoteName)
+    })
+  }
+
   function setCloudRootFiles(remoteName, enabled) {
     if (!remoteName) return
     pendingCloudRootFiles = enabled ? 1 : 0
@@ -3034,6 +3046,11 @@ Item {
     onExited: function(exitCode) {
       root.cloudFoldersLoading = false
       var parsed = Model.parseCloudFolders(String(cloudFoldersStdout.text || ""))
+      if (targetRemote !== root.selectedCloudRemote) {
+        root._cloudFoldersAgain = false
+        root.refreshCloudFolders(root.selectedCloudRemote)
+        return
+      }
       if (parsed.ok) {
         root.cloudFolders = parsed.folders
         root.cloudStaleBytes = parsed.staleBytes

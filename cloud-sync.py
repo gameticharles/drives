@@ -563,6 +563,8 @@ def strictly_under(path: str, ancestor: str) -> bool:
 
 def rule_for(selection: dict[str, Any], path: str) -> str:
   """The deepest rule at or above path: "+" kept, "-" left out, "" none."""
+  if selection.get("entireDrive"):
+    return "-" if at_or_under(path, "Personal Vault") else "+"
   best, depth = "", -1
   for sign, key in (("+", "folders"), ("-", "excludes")):
     for rule in selection[key]:
@@ -587,6 +589,9 @@ def path_state(selection: dict[str, Any], path: str) -> str:
 
 
 def normalise_selection(selection: dict[str, Any]) -> dict[str, Any]:
+  if selection.get("entireDrive") is True:
+    return {"entireDrive": True, "folders": [], "excludes": [], "rootFiles": True}
+
   def cleaned(values: object) -> list[str]:
     out = {clean_cloud_path(v) for v in (values if isinstance(values, list) else []) if isinstance(v, str)}
     return sorted((v for v in out if valid_cloud_path(v)), key=lambda v: (v.count("/"), v.casefold()))
@@ -733,6 +738,8 @@ def build_filters(selection: dict[str, Any]) -> str:
     FILTERS_HEADER,
     "- /Personal Vault/**",
   ]
+  if selection.get("entireDrive"):
+    return "\n".join(lines + ["+ /**"]) + "\n"
   # The deepest rule first: rclone takes the first rule that matches.
   rules = [("-", path) for path in selection["excludes"]] + [("+", path) for path in selection["folders"]]
   rules.sort(key=lambda rule: (-rule[1].count("/"), rule[1].casefold()))
@@ -1992,6 +1999,9 @@ def needs_resync(errors: str) -> bool:
   drive, and it copies each side's files to the other, so a file deleted
   since the last good sync comes back. Only rclone's own word starts one."""
   text = ANSI.sub("", errors or "")
+  # With --resilient the generic retry hint can follow a mandatory filter reset.
+  if "filters file md5 hash not found (must run --resync)" in text.lower():
+    return True
   if "retryable without --resync" in text.lower():
     return False
   # rclone words it "Must run --resync to recover" for a broken baseline but
@@ -2108,6 +2118,12 @@ def do_run_once(remote_value: str, folder_value: str, resync: bool, reason_overr
     # The timer and the watch keep running while paused; their runs end here.
     print("Cloud sync is paused; nothing synced.")
     return 0
+  selection = load_selection(paths)
+  # Empty bisync listings fail on the next timer tick. Keep the last good
+  # baseline so reselecting the same folders can resume normally.
+  if not selection["folders"] and not selection["rootFiles"]:
+    patch_state(paths, syncing=False, lastResult="idle", lastError="", syncReason=None)
+    return 0
   rclone = rclone_bin()
   if not rclone:
     patch_state(paths, lastResult="error", lastError="rclone is not installed")
@@ -2119,11 +2135,9 @@ def do_run_once(remote_value: str, folder_value: str, resync: bool, reason_overr
     return 1
 
   rtype = remotes.get(remote, "")
-  selection = load_selection(paths)
   sync_filters_file(paths, selection)
-  # A new selection (or a filters file from another version of this engine)
-  # needs a resync; going straight to one saves a failed run first.
-  if not resync and load_state(paths).get("baseline") is True and filters_need_resync(paths):
+  # Start the first baseline and changed selections with an explicit resync.
+  if not resync and (load_state(paths).get("baseline") is not True or filters_need_resync(paths)):
     resync = True
 
   # bisync aborts on a local folder that does not exist, which is exactly the
@@ -2320,6 +2334,7 @@ def folders_payload(remote_value: str, folder_value: str, sub_path: str = "") ->
     "state": path_state(selection, base) if base else "",
     "covered": is_covered(selection, base) if base else False,
     "folders": rows + extra,
+    "entireDrive": selection.get("entireDrive", False),
     "rootFiles": selection["rootFiles"],
     "undo": undo_offer(paths),
     "lastError": "",
@@ -2361,6 +2376,7 @@ def status_payload(remote_value: str, folder_value: str, mount_value: str) -> di
     "folderPath": str(folder),
     "mountPath": str(mount_path),
     "remoteName": remote,
+    "entireDrive": selection.get("entireDrive", False),
     "selectedCount": len(selection["folders"]),
     "excludedCount": len(selection["excludes"]),
     "rootFiles": selection["rootFiles"],
@@ -2660,8 +2676,22 @@ def cmd_select(args: argparse.Namespace) -> None:
       raise ValueError(f"Folder path not allowed: {clean_text(value, 80)!r}")
     return path
 
-  # One change at a time: two panels (or two quick clicks) read the same
-  # selection otherwise, and the second write loses the first change.
+  bulk = getattr(args, "bulk", None)
+  if bulk and (args.undo or args.set is not None or args.add or args.remove or args.toggle or args.root_files is not None):
+    raise ValueError("Choose one selection operation")
+  if bulk == "all":
+    # Fetch the complete remote listing before taking the write lock. Local-only
+    # rows in the panel must never turn into uploads through Select all.
+    rclone = rclone_bin()
+    if not rclone:
+      raise RuntimeError("rclone is not installed")
+    names, error = remote_folders(rclone, remote)
+    if error:
+      raise RuntimeError(error)
+    if any(clean_cloud_path(name) != name for name in names):
+      raise ValueError("A folder name cannot be represented by the selection filters")
+    folders = [checked(name) for name in names if name != "Personal Vault"]
+
   lock_fd = open_owned_file(paths["selection_lock_path"], os.O_RDWR | os.O_CREAT)
   try:
     fcntl.flock(lock_fd, fcntl.LOCK_EX)
@@ -2674,9 +2704,23 @@ def cmd_select(args: argparse.Namespace) -> None:
       selection = normalise_selection(entry["selection"])
       action = "undo"
       change = "Undid: " + str(entry.get("change") or "the last change")
+    elif bulk:
+      action = bulk
+      if bulk == "entire":
+        selection = normalise_selection({"entireDrive": True})
+        change = "Enabled sync for the entire drive"
+      elif bulk == "all":
+        selection = normalise_selection({"folders": folders, "rootFiles": before["rootFiles"]})
+        change = "Selected all current folders"
+      else:
+        selection = normalise_selection({})
+        change = "Cleared the selection"
     else:
+      if before.get("entireDrive") and args.set is None:
+        raise ValueError("Choose Select all or Deselect all before editing individual folders")
       selection = normalise_selection(before)
       if args.set is not None:
+        selection.pop("entireDrive", None)
         selection["folders"] = [checked(v) for v in args.set if v.strip()]
         selection["excludes"] = []
       for value in args.add or []:
@@ -2705,7 +2749,8 @@ def cmd_select(args: argparse.Namespace) -> None:
     sync_filters_file(paths, selection)
   finally:
     os.close(lock_fd)
-  print(json.dumps({"ok": True, "folders": selection["folders"], "excludes": selection["excludes"],
+  print(json.dumps({"ok": True, "entireDrive": selection.get("entireDrive", False),
+                    "folders": selection["folders"], "excludes": selection["excludes"],
                     "rootFiles": selection["rootFiles"], "undo": undo_offer(paths)}))
 
 
@@ -3541,6 +3586,7 @@ def parser() -> argparse.ArgumentParser:
   select.add_argument("--toggle", action="append", default=[])
   select.add_argument("--root-files", dest="root_files", action="store_true", default=None)
   select.add_argument("--no-root-files", dest="root_files", action="store_false", default=None)
+  select.add_argument("--bulk", choices=("all", "none", "entire"))
   select.add_argument("--undo", action="store_true", help="put back the selection the last change replaced")
 
   sync = commands.add_parser("sync")
